@@ -114,42 +114,51 @@ def optimize_stress(nominal_config: np.ndarray, hyperparam_dict: dict, verbose=F
 
         return stress_mat
 
-def optimized_stress_symm(nominal_config: np.ndarray, hyperparam_dict: dict, verbose=False):
+# --- Superseded: SCS/CVXOPT variant of the USI solve (slow, less accurate). ---
+# Use optimized_stress_symm_acc (same problem, MOSEK) instead; kept here for reference only.
+# def optimized_stress_symm(nominal_config: np.ndarray, hyperparam_dict: dict, verbose=False):
+#     """
+#     The Unique Stress Identifier (USI) method (Section IV, Algorithm P3).
+#     Optimizes stress using exact symmetry classes (orbits of vertex pairs, see get_symmetry_mapping_matrix).
+#
+#     Args:
+#         nominal_config: np.ndarray (D, N)
+#         hyperparam_dict: dict with 'alpha', 'beta', 'gamma'
+#
+#     Returns:
+#         stress_mat: np.ndarray (N, N)
+#     """
+#     # Symmetry reduction: omega_bar = S @ omega_underbar (exact symmetry classes)
+#     S_map, unique_dists = get_symmetry_mapping_matrix(nominal_config)
+#
+#     if verbose:
+#         print(f"USI Method: Reduced variables from {S_map.shape[0]} edges to {S_map.shape[1]} unique groups.")
+#
+#     try:
+#         stress_mat, prob, _ = _solve_stress_sdp(nominal_config, hyperparam_dict, group_map=S_map,
+#                                                 solve_kwargs=dict(solver=cp.SCS, verbose=verbose))
+#     except Exception:
+#         stress_mat, prob, _ = _solve_stress_sdp(nominal_config, hyperparam_dict, group_map=S_map,
+#                                                 solve_kwargs=dict(solver=cp.CVXOPT, verbose=verbose))
+#
+#     if prob.status not in ["optimal", "optimal_inaccurate"]:
+#         print(f"Warning: Problem status is {prob.status}")
+#         return None
+#
+#     return stress_mat
+
+def optimized_stress_symm_acc(nominal_config: np.ndarray, hyperparam_dict: dict, verbose=False):
     """
-    The Unique Stress Identifier (USI) method (Section IV, Algorithm P3).
-    Optimizes stress using symmetry groups identified via EDM.
+    The Unique Stress Identifier (USI) method (Section IV, problem P3).
+    Same problem as P2 restricted to symmetry-invariant stresses: one variable per exact symmetry class
+    (orbits of vertex pairs, see get_symmetry_mapping_matrix), solved with MOSEK when available.
 
     Args:
         nominal_config: np.ndarray (D, N)
         hyperparam_dict: dict with 'alpha', 'beta', 'gamma'
 
     Returns:
-        stress_mat: np.ndarray (N, N)
-    """
-    # Symmetry Reduction (EDM Shortcut): omega_bar = S @ omega_underbar
-    S_map, unique_dists = get_symmetry_mapping_matrix(nominal_config)
-
-    if verbose:
-        print(f"USI Method: Reduced variables from {S_map.shape[0]} edges to {S_map.shape[1]} unique groups.")
-
-    try:
-        stress_mat, prob, _ = _solve_stress_sdp(nominal_config, hyperparam_dict, group_map=S_map,
-                                                solve_kwargs=dict(solver=cp.SCS, verbose=verbose))
-    except Exception:
-        stress_mat, prob, _ = _solve_stress_sdp(nominal_config, hyperparam_dict, group_map=S_map,
-                                                solve_kwargs=dict(solver=cp.CVXOPT, verbose=verbose))
-
-    if prob.status not in ["optimal", "optimal_inaccurate"]:
-        print(f"Warning: Problem status is {prob.status}")
-        return None
-
-    return stress_mat
-
-def optimized_stress_symm_acc(nominal_config: np.ndarray, hyperparam_dict: dict, verbose=False):
-    """
-    Optimized Symmetric Stress (Fast Version).
-    Same problem as optimized_stress_symm, with only K (groups) variables,
-    solved with MOSEK when available.
+        stress_mat: np.ndarray (N, N), or None if the solve fails
     """
     S_map, unique_dists = get_symmetry_mapping_matrix(nominal_config)
 

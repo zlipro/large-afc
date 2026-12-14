@@ -75,6 +75,11 @@ Benchmarking takes a long time. You could change the number of Monte Carlo runs 
 # Run ALL benchmark cases sequentially
 ./run.sh -benchmark
 ```
+The baselines are Yang (2019), Li (2026), Xiao (2022) where it is tractable, and Wang et al. (2025) ADMM Alg. 2 and Alg. 3 (kappa = 0.5, mu = 1, uniform costs, tolerance 1e-8; see `BENCHMARK_DEFAULTS` in `src/sota/wang2025.py`). Slow baselines are timed on the first `xiao2022_max_runs` / `wang2025_max_runs` configurations of a case. To add Wang to existing results without re-timing the other methods:
+```bash
+python exp/benchmarks/benchmark.py --config configs/benchmarks/random-100.yaml --only wang2025
+python exp/benchmarks/benchmark-linked-geometry.py --config configs/benchmarks/letter-w.yaml --only wang2025
+```
 2. **Evaluating Results & Generating Plots**
 Once benchmarks are generated, use the -evaluate flag to process the data, calculate convergence rates/spectral efficiencies, and plot the graphs.
 ```bash
@@ -86,4 +91,15 @@ Once benchmarks are generated, use the -evaluate flag to process the data, calcu
 
 # Generate aggregate comparison plots (Convergence, Edge Counts, Spectral Efficiency) across ALL cases
 ./run.sh -evaluate all-metrics
+```
+
+# One table of runtime, edge count and lambda_{D+2}/lambda_max for every case and method
+./run.sh -summary
+```
+3. **Sparsity / Convergence Trade-off**
+The timing benchmark uses one hyperparameter setting (alpha = 0.5, beta = 1, gamma = 0.1). Tuning is benchmarked separately: our gamma and alpha sweeps against Wang et al. (2025), Yang (2019), Li (2026) and, for N <= 8, the MISDP of Xiao (2022), on Random-5/8/50/100 (`configs/benchmarks/pareto.yaml`, results in `results/pareto-bench/`).
+```bash
+./run.sh -pareto              # run all cases, then plot
+./run.sh -pareto random-50    # run one case, then plot
+./run.sh -pareto-plot         # re-draw the plots only
 ```

@@ -240,3 +240,35 @@ def wang2025_admm(nominal_config, prescribed=True, mu=1.0, w_t=None, alpha=10.0,
                             primal_gap=r_gap, dual_gap=s_gap, lambdas=lvar,
                             support=int(nz.sum()), t_setup=t_setup,
                             t_total=time.perf_counter() - t_start, w_raw=w)
+
+
+# Settings used by the timing benchmarks (exp/benchmarks/benchmark*.py).  kappa = 0.5 and mu = 1 are the paper's
+# defaults; uniform costs and eps = 1e-8 match the Pareto benchmark (at the paper's 1e-3 the pruned output is
+# not an exact equilibrium stress; 1e-8 makes every output exact).
+BENCHMARK_DEFAULTS = dict(kappa=0.5, mu=1.0, uniform_costs=True, eps=1e-8, max_iter=200000, max_time=900.0)
+
+
+def run_benchmark(nominal_config, results, params=None, algorithms=(2, 3)):
+    """Time Alg. 2 / Alg. 3 on one configuration and store them in a benchmark `results` dict.
+
+    Keys: stress_matrices / runtimes['wang2025_alg2'], ['wang2025_alg3'], plus results['wang2025_info'][key] with
+    iterations and the converged flag.  Failures store None, like the other baselines.
+    """
+    p = {**BENCHMARK_DEFAULTS, **(params or {})}
+    info_all = results.setdefault("wang2025_info", {})
+    for alg in algorithms:
+        key = f"wang2025_alg{int(alg)}"
+        try:
+            t0 = time.perf_counter()
+            Om, info = wang2025_admm(nominal_config, prescribed=(int(alg) == 2), kappa=float(p["kappa"]),
+                                     mu=float(p["mu"]), c_min=1.0, c_max=1.0 if p["uniform_costs"] else 2.0,
+                                     eps_pri=float(p["eps"]), eps_dual=float(p["eps"]),
+                                     max_iter=int(p["max_iter"]), max_time=float(p["max_time"]), return_info=True)
+            results["runtimes"][key] = time.perf_counter() - t0
+            results["stress_matrices"][key] = Om
+            info_all[key] = dict(iterations=int(info["iterations"]), converged=bool(info["converged"]))
+        except Exception as e:  # pragma: no cover - logged like the other baselines
+            print(f"    [!] Wang2025 Alg. {alg} failed: {e}")
+            results["runtimes"][key] = None
+            results["stress_matrices"][key] = None
+    return results

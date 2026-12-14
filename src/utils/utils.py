@@ -151,7 +151,145 @@ def stitch_clusters(clusters_list: list, num_interfacing_pts: int):
             current_global_idx += num_unique
     return merged_config, cluster_indices
 
-def get_symmetry_mapping_matrix(config, tol=1e-4):
+def _pair_index(i, j, N):
+    """Index of the unordered pair {i, j} (i != j) in the order (0,1), (0,2), ..., (N-2,N-1)."""
+    a, b = np.minimum(i, j), np.maximum(i, j)
+    return a * N - a * (a + 1) // 2 + (b - a - 1)
+
+
+def symmetry_group(config, tol=1e-6, proper_only=False):
+    """
+    Full symmetry group of a point set, as vertex permutations.
+
+    Finds every orthogonal map R (det = +1 and det = -1, i.e. rotations AND reflections) about the centroid
+    that maps the point set onto itself. Exact: a symmetry is fixed by the images of r linearly independent
+    centred base points (r = affine rank), so all symmetries are found by enumerating image tuples whose
+    distance pattern matches the base tuple; every candidate is verified on the whole point set.
+
+    Cost is about O(N^2 log N) for the invariants plus O(#candidates * N log N) for verification; the number
+    of candidates is close to the group order, so it is negligible next to the stress SDP.
+
+    Args:
+        config: (D, N) points.
+        tol: relative tolerance (times the diameter) for distance matching.
+        proper_only: keep only det(R) = +1 (rotations); for testing.
+
+    Returns:
+        perms: (|G|, N) int array; row g maps vertex i to perms[g, i]. Row 0 is the identity.
+    """
+    from scipy.spatial import cKDTree
+    from scipy.spatial.distance import pdist, squareform
+
+    D, N = config.shape
+    X = config - config.mean(axis=1, keepdims=True)
+    Dm = squareform(pdist(X.T))
+    diam = Dm.max() if N > 1 else 1.0
+    atol = tol * (diam if diam > 0 else 1.0)
+    ident = np.arange(N)[None, :]
+    if N < 3:
+        return ident
+
+    # work in the affine span (handles degenerate configurations, e.g. collinear points in 2D)
+    Uf, sv, _ = np.linalg.svd(X, full_matrices=False)
+    r = int(np.sum(sv > tol * max(sv[0], 1e-300)))
+    Y = Uf[:, :r].T @ X                                   # (r, N) coordinates in the span
+    if r == 0:
+        return ident
+
+    # invariants: distance to the centroid and the sorted distance profile
+    nrm = np.linalg.norm(Y, axis=0)
+    prof = np.sort(Dm, axis=1)
+    s = prof.sum(axis=1)
+
+    def candidates(b):
+        c = np.flatnonzero((np.abs(nrm - nrm[b]) <= 4 * atol) & (np.abs(s - s[b]) <= 4 * N * atol))
+        return c[np.max(np.abs(prof[c] - prof[b]), axis=1) <= 4 * atol]
+
+    # base points: few candidates, far from the centroid, well conditioned
+    cand_count = np.array([candidates(i).size for i in range(N)])
+    order = np.lexsort((-nrm, cand_count))
+    base = []
+    for _ in range(r):
+        best, best_score = None, -1.0
+        Bm = Y[:, base] if base else np.zeros((r, 0))
+        for i in order:
+            if i in base or nrm[i] <= 1e-9 * diam:              # points at the centroid are fixed
+                continue
+            v = Y[:, i]
+            if base:
+                v = v - Bm @ np.linalg.lstsq(Bm, v, rcond=None)[0]
+            score = np.linalg.norm(v) / nrm[i]
+            if score > 0.5:                                # good enough: keep the candidate-count order
+                best = i
+                break
+            if score > best_score:
+                best, best_score = i, score
+        if best is None:
+            return ident
+        base.append(best)
+    Xb = Y[:, base]
+    Xb_inv = np.linalg.inv(Xb)
+    cands = [candidates(b) for b in base]
+
+    tree = cKDTree(Y.T)
+    perms = {tuple(range(N))}
+    img = [0] * r
+
+    def extend(k):
+        if k == r:
+            R = Y[:, img] @ Xb_inv
+            if np.max(np.abs(R.T @ R - np.eye(r))) > 1e3 * tol:
+                return
+            if proper_only and np.linalg.det(R) < 0:
+                return
+            d, p = tree.query((R @ Y).T)
+            if d.max() <= 10 * atol and np.unique(p).size == N:
+                perms.add(tuple(p))
+            return
+        for c in cands[k]:
+            if all(abs(Dm[c, img[j]] - Dm[base[k], base[j]]) <= 4 * atol for j in range(k)):
+                img[k] = c
+                extend(k + 1)
+
+    extend(0)
+    perms.discard(tuple(range(N)))
+    return np.array([list(range(N))] + sorted(perms), dtype=int)
+
+
+def get_symmetry_mapping_matrix(config, tol=None, method="exact"):
+    """
+    Edge-class matrix S (M x K) for the USI method: omega_bar = S @ omega_underbar.
+
+    method="exact" (default): classes are the orbits of unordered vertex pairs under the full symmetry group
+        of the configuration (rotations and reflections, see symmetry_group). Exact for any configuration.
+        Returns (S as scipy.sparse.csr_matrix, info) with info = {'perms', 'group_order', 'num_classes'}.
+    method="edm": the old shortcut, grouping pairs by equal distance. Exact only for distance-transitive
+        configurations. Returns (S as a dense array, unique distances).
+
+    Args:
+        config (np.ndarray): Shape (D, N)
+        tol (float): exact: relative tolerance (default 1e-6); edm: absolute distance tolerance (default 1e-4)
+    """
+    if method == "edm":
+        return _edm_mapping_matrix(config, 1e-4 if tol is None else tol)
+    if method != "exact":
+        raise ValueError(f"unknown method {method!r}")
+    import scipy.sparse as sp
+    D, N = config.shape
+    perms = symmetry_group(config, 1e-6 if tol is None else tol)
+    iu, ju = np.triu_indices(N, k=1)
+    M = iu.size
+    # the group is complete, so the orbit of pair k is {g(k)}: label each pair by its smallest image
+    label = np.arange(M)
+    for p in perms[1:]:
+        label = np.minimum(label, _pair_index(p[iu], p[ju], N))
+    _, cls = np.unique(label, return_inverse=True)
+    K = int(cls.max()) + 1
+    S = sp.csr_matrix((np.ones(M), (np.arange(M), cls)), shape=(M, K))
+    return S, dict(perms=perms, group_order=len(perms), num_classes=K)
+
+
+def _edm_mapping_matrix(config, tol=1e-4):
     """
     Constructs the selection matrix S based on unique edge lengths (EDM shortcut).
     

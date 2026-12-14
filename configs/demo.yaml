@@ -20,7 +20,6 @@ baselines:
   yang2019: true
   xiao2022: false    
   li2026: true
-  lin2016: false
 
 evaluation:
   # Where the .npy files are located

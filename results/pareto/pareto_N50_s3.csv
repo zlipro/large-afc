@@ -1,0 +1,3 @@
+config,N,D,seed,method,param_name,param,edges,lam_ratio,cond,resid,min_eig,valid,runtime,solver,status
+random-50,50,2,3,wang_alg2_eps1e-08,kappa,0.05,645,0.4400148205466734,2.2726507228952024,1.662470161534202e-11,-2.312258230467125e-12,True,900.017,ADMM(eps=1e-08),not converged (330043 it)
+random-50,50,2,3,wang_alg2_eps1e-08,kappa,0.1,600,0.43414950707316285,2.3033539914430445,8.198108858437081e-12,-1.7080503618668342e-12,True,900.012,ADMM(eps=1e-08),not converged (207522 it)

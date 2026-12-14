@@ -41,10 +41,16 @@ def check_solvers():
         return None
 
 
-def misdp_cutting_plane(config_matrix, solver=None, mu=0.1, beta=0.5, q_min=0.01, q_max=1.0, max_iter=30, verbose=False):
+def misdp_cutting_plane(config_matrix, solver=None, mu=0.1, beta=0.5, q_min=0.01, q_max=1.0, max_iter=30,
+                        verbose=False, uniform_cost=False, mio_gap=0.05, time_limit=15.0):
     """
     Faithful reproduction of Xiao et al. (2022) with Multi-Cut Strategy.
     Accepts a 'solver' argument to avoid hardcoding MOSEK.
+
+    Objective: beta * (condition-number bound) / n + (1 - beta) * (communication cost) / (total distance).
+    uniform_cost=True counts every edge with cost 1 (plain edge count) instead of its length.
+    mio_gap / time_limit: MOSEK relative MIP gap and time limit (s) per cutting-plane iteration
+    (defaults 0.05 / 15 s, as before; tighten them for small exact comparisons).
     """
     # Geometry & Setup
     if config_matrix.shape[0] > config_matrix.shape[1]:
@@ -106,7 +112,7 @@ def misdp_cutting_plane(config_matrix, solver=None, mu=0.1, beta=0.5, q_min=0.01
     total_dist = 0
     for i in range(n):
         for j in range(i + 1, n):
-            dist = np.linalg.norm(config_matrix[:, i] - config_matrix[:, j])
+            dist = 1.0 if uniform_cost else np.linalg.norm(config_matrix[:, i] - config_matrix[:, j])
             total_dist += dist
             idx = get_idx(i, j)
             comm_cost += dist * (x[idx] + y[idx])
@@ -122,8 +128,8 @@ def misdp_cutting_plane(config_matrix, solver=None, mu=0.1, beta=0.5, q_min=0.01
     solve_kwargs = {"verbose": False}
     if solver == cp.MOSEK:
         solve_kwargs["mosek_params"] = {
-            "MSK_DPAR_MIO_TOL_REL_GAP": 0.05,
-            "MSK_DPAR_OPTIMIZER_MAX_TIME": 15.0,
+            "MSK_DPAR_MIO_TOL_REL_GAP": mio_gap,
+            "MSK_DPAR_OPTIMIZER_MAX_TIME": time_limit,
         }
     elif solver == cp.GUROBI:
         # Gurobi uses simple kwargs or 'Param' dict depending on CVXPY version interface

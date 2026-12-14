@@ -11,7 +11,7 @@ custom_algs:
   custom_mc: true
 
 opt_hyperparam_set:
-  alpha: 1.5
+  alpha: 0.5
   beta: 1
   gamma: 0.1
 
@@ -20,7 +20,6 @@ baselines:
   yang2019: true
   xiao2022: false    
   li2026: true
-  lin2016: false
 
 evaluation:
   # Where the .npy files are located
