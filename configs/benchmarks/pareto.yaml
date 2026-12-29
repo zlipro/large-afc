@@ -1,0 +1,54 @@
+# Sparsity / convergence trade-off benchmark (run with: ./run.sh -pareto)
+# Every method is scored the same way: Omega normalised to lambda_max = 1, edges counted at |Omega_ij| > 1e-5,
+# y-axis = lambda_{D+2} / lambda_max. Seeds follow benchmark.run_case (np.random.seed(seed) before the geometry).
+
+experiment:
+  name: "pareto-tradeoff"
+  output_dir: "results/pareto-bench"
+
+cases:   # same generator and radius as the timing benchmark configs
+  - {name: random-8,   num_nodes: 8,   radius: 2.0, n_seeds: 50, xlim: [12.5, 28.7]}   # xlim: plot range (edges)
+  - {name: random-50,  num_nodes: 50,  radius: 5.0, n_seeds: 50}
+  - {name: random-100, num_nodes: 100, radius: 5.0, n_seeds: 50}
+
+ours:
+  beta: 1.0
+  thresholds: true            # record alpha_c, alpha_bar, alpha_sat per instance
+  gamma_sweep:                # P2 at fixed alpha; at alpha = 0.5 both spectral bounds are active, so y = gamma/beta
+    alphas: [0.5, 0.45, 0.25, 0.0]
+    gammas: [0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.0]   # gamma = beta: closed form beta*QQ^T
+  alpha_sweep:                # P2 at fixed gamma, alpha from 0.5 up to just past alpha_sat
+    gamma: 0.1
+    alphas: [0.5, 0.52, 0.55, 0.6, 0.7, 0.85, 1.0, 1.25, 1.5, 2.0, 3.0, 5.0, 8.0, 12.0]
+    cap_at_alpha_sat: true
+
+baselines:
+  yang2019: true
+  li2026: true
+
+wang:                          # Wang et al. 2025, ADMM
+  enabled: true
+  algorithms: [2, 3]           # Alg. 2 (prescribed mu) and Alg. 3
+  kappas: [0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1.0, 1.5]   # small kappa = dense end
+  mu: 1.0
+  uniform_costs: true          # c_min = c_max = 1: their l1 term counts edges, as ours does
+  eps: 1.0e-8                  # primal/dual tolerance; at 1e-8 the pruned outputs are exact (residual < 1e-6)
+  max_iter: 200000             # >40x what N = 100 needs at 1e-8; Alg. 2 may not converge at tiny N (flagged in the CSV)
+  max_time: 900                # seconds per run
+
+xiao:                          # Xiao et al. 2022, MISDP (NP-hard formulation), small N only
+  enabled: true
+  max_nodes: 8
+  max_seed: 3                  # NP-hard (about 23 min per seed): first 3 seeds only
+  betas: [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]   # weight on the condition-number bound vs edge count
+  mu: 0.1
+  uniform_cost: true           # count edges, not edge lengths
+  mio_gap: 0.01                # MOSEK relative MIP gap per cutting-plane iteration
+  time_limit: 30               # seconds per MIP solve
+  max_iter: 60                 # cutting-plane iterations
+
+limits:                        # protection against very long runs
+  solve_time: 900              # seconds per MOSEK solve (ours and thresholds); hits are recorded in the status column
+  mosek_threads: 2             # per process, for parallel seeds
+  blas_threads: 2
+  seed_timeout: 14400          # with --jobs: a (case, seed) process is killed after 4 h (no CSV is written)

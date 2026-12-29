@@ -35,6 +35,10 @@ function show_help {
     echo "  -evaluate trunc-icosahedron-linked     Run evaluation ONLY truncated icosahedron linked case"
     echo "  -evaluate letter-w     Run evaluation ONLY letter-w case"
     echo "  -evaluate all-metrics  Generate plots of convergence rates, edge counts, and spectral efficiency for ALL benchmark cases"
+    echo "  -pareto        Run the sparsity/convergence trade-off benchmark (configs/benchmarks/pareto.yaml) and plot it"
+    echo "  -pareto random-50   Run the trade-off benchmark for ONLY that case (random-8, random-50, random-100)"
+    echo "  -pareto-plot   Only re-draw the trade-off plots from existing results"
+    echo "  -summary       Runtime / edges / lambda table over all timing-benchmark cases (results/benchmark-plots/summary_table.md)"
     echo "  -all           Run everything (All Benchmarks -> Evaluate)"
     echo "  -edm           Run the EDM vs USI stress comparison script"
     echo "  -multicluster  Run the multicluster AFC example on random-100 geometry"
@@ -60,6 +64,10 @@ RUN_BENCH_LETTER_W=false
 
 RUN_EDM=false
 RUN_MULTICLUSTER=false
+RUN_PARETO=false
+RUN_PARETO_PLOT=false
+PARETO_CASES=""
+RUN_SUMMARY=false
 
 # Evaluation specific flags
 RUN_EVAL_RANDOM_5=false
@@ -234,6 +242,19 @@ else
                 RUN_EVAL_ALL_METRICS=true
                 ;;
 
+            -pareto)
+                RUN_PARETO=true
+                RUN_PARETO_PLOT=true
+                case "$2" in
+                    random-*) PARETO_CASES="$2"; shift ;;
+                esac
+                ;;
+            -pareto-plot)
+                RUN_PARETO_PLOT=true
+                ;;
+            -summary)
+                RUN_SUMMARY=true
+                ;;
             -edm)
                 RUN_EDM=true
                 shift # Consume the specific argument "edm"
@@ -460,6 +481,36 @@ if [ "$RUN_EVAL_ALL_METRICS" = true ]; then
     echo ""
 fi
 
+
+if [ "$RUN_SUMMARY" = true ]; then
+    echo "================================================================"
+    echo "Summary table: runtime, edges, lambda_{D+2}/lambda_max (all timing-benchmark cases)"
+    echo "================================================================"
+    python exp/benchmarks/summary_table.py
+    echo ""
+fi
+
+if [ "$RUN_PARETO" = true ]; then
+    echo "================================================================"
+    echo "Running PARETO: sparsity / convergence trade-off benchmark ${PARETO_CASES}"
+    echo "================================================================"
+    if [ -n "$PARETO_CASES" ]; then
+        python exp/benchmarks/pareto_front.py bench --config configs/benchmarks/pareto.yaml --cases "$PARETO_CASES"
+    else
+        python exp/benchmarks/pareto_front.py bench --config configs/benchmarks/pareto.yaml
+    fi
+    echo ""
+    echo "Finished at: $(date)"
+    echo ""
+fi
+
+if [ "$RUN_PARETO_PLOT" = true ]; then
+    echo "================================================================"
+    echo "Plotting PARETO results (results/pareto-bench)"
+    echo "================================================================"
+    python exp/benchmarks/pareto_front.py plot --config configs/benchmarks/pareto.yaml
+    echo ""
+fi
 
 if [ "$RUN_EDM" = true ]; then
     echo "================================================================"

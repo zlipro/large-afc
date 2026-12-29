@@ -13,8 +13,8 @@ warnings.filterwarnings("ignore", message=".*Argument sub[ij] in putaijlist64.*"
 
 import src.utils.geometry as geometry
 from src import stress
-from src.sota import yang2019, xiao2022, li2026, lin2016
-from src.utils.utils import incidence_matrix_fully_connected, find_global_stress_mat, random_multicluster_indices
+from src.sota import yang2019, xiao2022, li2026, wang2025
+from src.utils.utils import find_global_stress_mat, random_multicluster_indices
 
 def load_config(config_path):
     with open(config_path, 'r') as file:
@@ -73,7 +73,7 @@ def run_case(cfg, run_id, solver_obj=None):
                 results['stress_matrices'][f'custom_{i}'] = my_stress
                 results['runtimes'][f'custom_{i}'] = t1 - t0
     if custom_algs.get('custom_usi'):
-        hparams = cfg.get('opt_hyperparam_set_2')     # use a generic hyperparam set
+        hparams = cfg.get('opt_hyperparam_set_1')
         if hparams is not None:
             
             t0 = time.perf_counter()
@@ -87,7 +87,7 @@ def run_case(cfg, run_id, solver_obj=None):
         for i in range(1, 4):
             param_key = f'opt_hyperparam_set_{i}'
             hparams = cfg.get(param_key)
-            # hparams = cfg.get('opt_hyperparam_set_2')     # use a generic hyperparam set
+            # hparams = cfg.get('opt_hyperparam_set_1')
             if hparams is not None:
                 # print(f"    > Running Proposed-MC...")
                 num_clusters = cfg.get('custom_mc_params').get('num_clusters')
@@ -106,7 +106,7 @@ def run_case(cfg, run_id, solver_obj=None):
                 my_stress_global = find_global_stress_mat(my_stress, subgraph_glb_idx, num_nodes)
                 # Store the consolidated global matrix (useful for eigenvalue analysis)
                 results['stress_matrices'][f'custom_mc_global_{i}'] = my_stress_global
-                results['stress_matrices'][f'custom_mc_{i}]'] = my_stress
+                results['stress_matrices'][f'custom_mc_{i}'] = my_stress
                 results['runtimes'][f'custom_mc_{i}'] = t1 - t0
 
 
@@ -126,7 +126,7 @@ def run_case(cfg, run_id, solver_obj=None):
             results['runtimes']['yang2019'] = None
 
     # Xiao 2022
-    if baselines.get('xiao2022'):
+    if baselines.get('xiao2022') and run_id < baselines.get('xiao2022_max_runs', float('inf')):
         try:          
             t0 = time.perf_counter()
             raw_mat = xiao2022.misdp_cutting_plane(nominal_config, solver=solver_obj)
@@ -137,7 +137,6 @@ def run_case(cfg, run_id, solver_obj=None):
             print(f"    [!] Xiao2022 failed: {e}")
             results['stress_matrices']['xiao2022'] = np.zeros((num_nodes, num_nodes))
             results['runtimes']['xiao2022'] = 0.0
-            results['metrics']['xiao2022_edges'] = 0
 
     # Li 2026
     if baselines.get('li2026'):
@@ -152,49 +151,27 @@ def run_case(cfg, run_id, solver_obj=None):
              results['stress_matrices']['li2026'] = None
              results['runtimes']['li2026'] = None
 
-    # Lin 2016 (With Fallback Strategy)
-    if baselines.get('lin2016'):
-        # List of strategies to try in order: (Function Name, Incidence Generator)
-        strategies = [
-            ("Cauchy", lin2016.incidence_cauchy),
-            ("Grunbaum", lin2016.incidence_grunbaum)
-        ]
-        
-        success = False
-        
-        for name, strategy_func in strategies:
-            try:
-                # 1. Generate Incidence
-                incidence = strategy_func(num_nodes)
-                
-                # 2. Optimize
-                t0 = time.perf_counter()
-                raw_mat = lin2016.optimize_with_incidence(incidence, nominal_config)
-                t1 = time.perf_counter()
-                
-                # 3. Store Results if successful
-                results['stress_matrices']['lin2016'] = raw_mat
-                results['runtimes']['lin2016'] = t1 - t0
-                
-                # print(f"    [OK] Lin2016 succeeded with {name} graph.")
-                success = True
-                break # Stop trying other strategies
-                
-            except Exception as e:
-                # print(f"    [!] Lin2016 ({name}) failed: {e}")
-                continue # Try next strategy
+    # Wang 2025 (ADMM, Alg. 2 and Alg. 3)
+    run_wang(cfg, nominal_config, run_id, results)
 
-        # If all strategies failed
-        if not success:
-            print(f"    [!] Lin2016 failed all strategies (Cauchy -> Grunbaum -> Full).")
-            results['stress_matrices']['lin2016'] = None
-            results['runtimes']['lin2016'] = None
+    return results
 
+
+def run_wang(cfg, nominal_config, run_id, results):
+    """Wang 2025 Alg. 2 / Alg. 3 (settings: baselines.wang2025_params over wang2025.BENCHMARK_DEFAULTS)."""
+    baselines = cfg['baselines']
+    if baselines.get('wang2025') and run_id < baselines.get('wang2025_max_runs', float('inf')):
+        wang2025.run_benchmark(nominal_config, results, baselines.get('wang2025_params'))
     return results
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run random geometry benchmarks")
     parser.add_argument('--config', type=str, default='configs/benchmarks/random-5.yaml', help='Path to config file')
+    parser.add_argument('--only', choices=['wang2025'], default=None,
+                        help='Run only this baseline on the saved configurations and add it to the existing .npy '
+                             'files (other methods keep their saved results and timings)')
+    parser.add_argument('--start', type=int, default=0, help='First run index (default 0)')
+    parser.add_argument('--stop', type=int, default=None, help='Stop before this run index (default: total_runs)')
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -206,7 +183,7 @@ if __name__ == "__main__":
     print(f"Config: {args.config}")
     # pring all the benchmarking algorithms
     print(f"Benchmarking Algorithms:")
-    for algo in ['custom_generic', 'custom_usi', 'custom_mc', 'yang2019', 'li2026', 'lin2016', 'xiao2022']:
+    for algo in ['custom_generic', 'custom_usi', 'custom_mc', 'yang2019', 'li2026', 'xiao2022', 'wang2025']:
         if cfg['baselines'].get(algo, False) or cfg['custom_algs'].get(algo, False):
             print(f"  - {algo}")
     print(f"Total Runs: {total_runs}" + (f" | Nodes: {cfg['geometry']['num_nodes']}" if 'num_nodes' in cfg['geometry'] else ""))
@@ -228,11 +205,18 @@ if __name__ == "__main__":
             })
     print("Warm-up run completed. Starting timed runs...")
 
-    for i in range(total_runs):
-        case_data = run_case(cfg, run_id=i, solver_obj=detected_solver)
-        
-        # Save individually
+    for i in range(args.start, min(args.stop or total_runs, total_runs)):
         save_path = os.path.join(out_dir, f"{cfg['experiment']['name']}_{i:03d}.npy")
+        if args.only == 'wang2025':
+            case_data = np.load(save_path, allow_pickle=True).item()
+            for k in ('wang2025_alg2', 'wang2025_alg3'):
+                case_data['stress_matrices'].pop(k, None); case_data['runtimes'].pop(k, None)
+            case_data.pop('wang2025_info', None)
+            run_wang(cfg, case_data['nominal_config'], i, case_data)
+        else:
+            case_data = run_case(cfg, run_id=i, solver_obj=detected_solver)
+
+        # Save individually
         np.save(save_path, case_data)
         
         # Logging with timing info
@@ -251,8 +235,9 @@ if __name__ == "__main__":
                   f"Custom-MC: {fmt(times.get('custom_mc_1'))} | "
                   f"Yang: {fmt(times.get('yang2019'))} | "
                   f"Li: {fmt(times.get('li2026'))} | "
-                  f"Lin: {fmt(times.get('lin2016'))} | "
-                  f"Xiao: {fmt(times.get('xiao2022'))}")
+                  f"Xiao: {fmt(times.get('xiao2022'))} | "
+                  f"Wang A2: {fmt(times.get('wang2025_alg2'))} | "
+                  f"Wang A3: {fmt(times.get('wang2025_alg3'))}")
 
     print("-" * 70)
     print(f"All {total_runs} cases saved to: {out_dir}")

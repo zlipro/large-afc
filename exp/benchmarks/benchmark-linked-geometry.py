@@ -9,8 +9,8 @@ warnings.filterwarnings("ignore", message=".*Argument sub[ij] in putaijlist64.*"
 
 import src.utils.geometry as geometry
 from src import stress
-from src.sota import yang2019, li2026, lin2016
-from src.utils.utils import incidence_matrix_fully_connected, find_global_stress_mat, random_multicluster_indices
+from src.sota import yang2019, li2026, wang2025
+from src.utils.utils import find_global_stress_mat, random_multicluster_indices
 
 def load_config(config_path):
     with open(config_path, 'r') as file:
@@ -103,41 +103,24 @@ def run_case(cfg, run_id):
              results['stress_matrices']['li2026'] = None
              results['runtimes']['li2026'] = None
 
-    # Lin 2016 (With Fallback Strategy)
-    if baselines.get('lin2016'):
-        strategies = [
-            ("Cauchy", lin2016.incidence_cauchy),
-            ("Grunbaum", lin2016.incidence_grunbaum),
-            ("FullyConnected", incidence_matrix_fully_connected)
-        ]
-        
-        success = False
-        for name, strategy_func in strategies:
-            try:
-                # 1. Generate Incidence
-                incidence = strategy_func(num_nodes)
-                # 2. Optimize
-                t0 = time.perf_counter()
-                raw_mat = lin2016.optimize_with_incidence(incidence, nominal_config)
-                t1 = time.perf_counter()
-                
-                results['stress_matrices']['lin2016'] = raw_mat
-                results['runtimes']['lin2016'] = t1 - t0
-                success = True
-                break
-            except Exception as e:
-                continue
+    # Wang 2025 (ADMM, Alg. 2 and Alg. 3)
+    run_wang(cfg, nominal_config, run_id, results)
 
-        if not success:
-            print(f"    [!] Lin2016 failed all strategies.")
-            results['stress_matrices']['lin2016'] = None
-            results['runtimes']['lin2016'] = None
+    return results
 
+
+def run_wang(cfg, nominal_config, run_id, results):
+    """Wang 2025 Alg. 2 / Alg. 3 (settings: baselines.wang2025_params over wang2025.BENCHMARK_DEFAULTS)."""
+    baselines = cfg.get('baselines', {})
+    if baselines.get('wang2025') and run_id < baselines.get('wang2025_max_runs', float('inf')):
+        wang2025.run_benchmark(nominal_config, results, baselines.get('wang2025_params'))
     return results
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run linked geometry benchmarks")
     parser.add_argument('--config', type=str, required=True, help='Path to config file')
+    parser.add_argument('--only', choices=['wang2025'], default=None,
+                        help='Run only this baseline on the saved configurations and add it to the existing .npy files')
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -150,7 +133,7 @@ if __name__ == "__main__":
     
     # Identify algorithms to run
     print(f"Benchmarking Algorithms:")
-    for algo in ['custom_mc', 'yang2019', 'li2026', 'lin2016']:
+    for algo in ['custom_mc', 'yang2019', 'li2026', 'wang2025']:
         if cfg['baselines'].get(algo, False) or cfg['custom_algs'].get(algo, False):
             print(f"  - {algo}")
 
@@ -166,10 +149,17 @@ if __name__ == "__main__":
     print("Warm-up run completed. Starting timed runs...")
 
     for i in range(total_runs):
-        case_data = run_case(cfg, run_id=i)
-        
-        # Save individually
         save_path = os.path.join(out_dir, f"{cfg['experiment']['name']}_{i:03d}.npy")
+        if args.only == 'wang2025':
+            case_data = np.load(save_path, allow_pickle=True).item()
+            for k in ('wang2025_alg2', 'wang2025_alg3'):
+                case_data['stress_matrices'].pop(k, None); case_data['runtimes'].pop(k, None)
+            case_data.pop('wang2025_info', None)
+            run_wang(cfg, case_data['nominal_config'], i, case_data)
+        else:
+            case_data = run_case(cfg, run_id=i)
+
+        # Save individually
         np.save(save_path, case_data)
         
         # Logging
@@ -181,7 +171,8 @@ if __name__ == "__main__":
                   f"Custom-MC: {fmt(times.get('custom_mc'))} | "
                   f"Yang: {fmt(times.get('yang2019'))} | "
                   f"Li: {fmt(times.get('li2026'))} | "
-                  f"Lin: {fmt(times.get('lin2016'))}")
+                  f"Wang A2: {fmt(times.get('wang2025_alg2'))} | "
+                  f"Wang A3: {fmt(times.get('wang2025_alg3'))}")
 
     print("-" * 70)
     print(f"All {total_runs} cases saved to: {out_dir}")

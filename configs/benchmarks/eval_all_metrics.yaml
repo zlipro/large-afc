@@ -23,7 +23,6 @@ evaluation:
     yang2019: "salmon"
     xiao2022: "orange"
     li2026: "blue"
-    lin2016: "cyan"
 
   line_markers:
     custom_1: &marker_1 "o"
@@ -38,4 +37,3 @@ evaluation:
     yang2019: "D"
     xiao2022: "v"
     li2026: "<"
-    lin2016: ">"

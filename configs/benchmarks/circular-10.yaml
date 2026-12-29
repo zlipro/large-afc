@@ -14,28 +14,21 @@ custom_algs:
   custom_usi: true
   custom_mc: false
 
-# Custom Algorithm Hyperparameters
+# Custom Algorithm Hyperparameters (one setting for timing; tuning is in configs/benchmarks/pareto.yaml)
 opt_hyperparam_set_1:
   alpha: 0.5
   beta: 1.0
   gamma: 0.1
 
-opt_hyperparam_set_2:
-  alpha: 1.5
-  beta: 1
-  gamma: 0.1
 
-opt_hyperparam_set_3:
-  alpha: 5
-  beta: 1
-  gamma: 0.1
 
 # Toggle which comparisons to run 
 baselines:
   yang2019: true
-  xiao2022: true    
+  xiao2022: true
+  xiao2022_max_runs: 5   # MISDP is slow (minutes per run): time it on the first 5 runs only    
   li2026: true
-  lin2016: true
+  wang2025: true           # ADMM Alg. 2 and Alg. 3 (settings: src/sota/wang2025.py BENCHMARK_DEFAULTS)
 
 evaluation:
   # Where the .npy files are located
@@ -56,7 +49,6 @@ evaluation:
     yang2019: "salmon"
     xiao2022: "orange"
     li2026: "blue"
-    lin2016: "cyan"
 
   line_markers:
     custom_1: "o"
@@ -66,7 +58,6 @@ evaluation:
     yang2019: "D"
     xiao2022: "v"
     li2026: "<"
-    lin2016: ">"
   
   afc_params:
     max_itr: 5000
