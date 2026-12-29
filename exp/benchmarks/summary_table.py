@@ -35,6 +35,7 @@ def main(a):
     rows = []
     for case in CASES:
         files = sorted(glob.glob(os.path.join(a.input_dir, f"benchmark-{case}_*.npy")))
+        files = [f for f in files if int(f.rsplit("_", 1)[1].split(".")[0]) < a.max_runs]
         recs = {}
         for f in files:
             c = np.load(f, allow_pickle=True).item()
@@ -74,4 +75,5 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--input-dir", default="results/stress_mats")
     ap.add_argument("--output-dir", default="results/benchmark-plots")
+    ap.add_argument("--max-runs", type=int, default=50, help="use run indices < max_runs (Monte Carlo size)")
     main(ap.parse_args())

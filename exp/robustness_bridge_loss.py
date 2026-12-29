@@ -15,10 +15,12 @@ Phases (overlap-10 stress set results/stress_mats/mc-overlap-10_000.npy, alpha=1
 Removing a relative term z_i - z_j from agent i's input means zeroing omega_ij and adding it back on
 the diagonal (rows keep summing to zero, i.e. translation invariance is kept, stress equilibrium is not).
 
-Metrics: best affine fit residual ||Z - (A P + b 1^T)||_F over all active agents (global) and per
-current cluster; eigenvalues of the mean matrix E[H] per phase and the Theorem's g, 2/g.
+Metrics: formation error = distance to the nearest affine image of the target,
+min_{A,b} ||Z - (A P + b 1^T)||_F, over all active agents (ensemble error) and per current cluster
+(cluster A / B error); eigenvalues of the mean matrix E[H] per phase and the Theorem's g, 2/g.
 
-Usage:  PYTHONPATH=. python exp/robustness_bridge_loss.py [--runs 10] [--steps 1000]
+Usage:  PYTHONPATH=. python exp/robustness_bridge_loss.py [--runs 10] [--steps 1000] [--replot]
+        --replot redraws the error figures from the saved *_errors.npy without simulating.
 """
 import argparse
 import os
@@ -197,7 +199,7 @@ def check_against_reference(stress_list, subs, P, n_steps=30):
 def plot_errors(all_err, steps, names, path, title):
     fig, ax = plt.subplots(figsize=(7.5, 3.6))
     t = np.arange(1, all_err[0]["global"].shape[0] + 1)
-    for key, lab in (("global", "global fit"), ("A", "cluster A fit"), ("B", "cluster B fit")):
+    for key, lab in (("global", "ensemble error"), ("A", "cluster A error"), ("B", "cluster B error")):
         E = np.array([e[key] for e in all_err])
         med = np.median(E, 0)
         ax.fill_between(t, E.min(0), E.max(0), color=COL[key], alpha=0.15, lw=0)
@@ -205,15 +207,14 @@ def plot_errors(all_err, steps, names, path, title):
     for p in range(1, len(names)):
         ax.axvline(p * steps, color="#999999", lw=0.8)
     for p, nm in enumerate(names):
-        ax.text((p + 0.5) * steps, 1.02, nm, transform=ax.get_xaxis_transform(), ha="center",
+        ax.text((p + 0.5) * steps, 1.02, "Phase " + nm, transform=ax.get_xaxis_transform(), ha="center",
                 va="bottom", fontsize=8.5, color="#444444")
     ax.set_yscale("log")
     ax.set_xlim(0, len(names) * steps)
     ax.set_xlabel("step k  (Δt = 0.4)")
-    ax.set_ylabel("affine-fit residual")
+    ax.set_ylabel("formation error")
     ax.grid(True, which="major", color="#e5e5e5", lw=0.6)
-    ax.legend(loc="lower left", frameon=False, fontsize=8.5)
-    ax.set_title(title, fontsize=10, pad=18)
+    ax.legend(loc="upper left", frameon=False, fontsize=8.5)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
     fig.tight_layout()
@@ -245,12 +246,32 @@ def plot_snapshots(snaps, phases, info, P, path, leaders=()):
 
 
 # ----------------------------------------------------------------------------- main
+def error_title(variant, runs):
+    return (f"Random-100, 2 clusters, randomized distributed AFC, {variant} "
+            f"(median and range of {runs} runs)")
+
+
+def replot():
+    d = np.load(DATA, allow_pickle=True).item()
+    phases, _ = build_phases(d["stress_mat_list"], [list(s) for s in d["subgraph_glb_idx"]],
+                             d["nominal_config"].shape[1])
+    names = [ph["name"] for ph in phases]
+    for variant in ("leaderless", "leaders"):
+        r = np.load(f"{OUT}/bridge_loss_{variant}_errors.npy", allow_pickle=True).item()
+        plot_errors(r["err"], r["steps"], names, f"{OUT}/bridge_loss_{variant}",
+                    error_title(variant, len(r["err"])))
+        print(f"wrote {OUT}/bridge_loss_{variant}.pdf/.png")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--runs", type=int, default=10)
     ap.add_argument("--steps", type=int, default=1000)
+    ap.add_argument("--replot", action="store_true", help="redraw error figures from saved data")
     args = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
+    if args.replot:
+        return replot()
 
     d = np.load(DATA, allow_pickle=True).item()
     P = d["nominal_config"].T                   # (N, D)
@@ -287,17 +308,16 @@ def main():
                 snaps0 = snaps
         names = [ph["name"] for ph in phases]
         plot_errors(all_err, args.steps, names, f"{OUT}/bridge_loss_{variant}",
-                    f"Random-100, 2 clusters, randomized distributed AFC, {variant} "
-                    f"(median and range of {args.runs} runs)")
+                    error_title(variant, args.runs))
         plot_snapshots(snaps0, phases, info, P, f"{OUT}/bridge_loss_{variant}_snapshots", leaders)
 
-        h3 = f"[{variant}] affine-fit residual at the end of each phase: median [min, max] over {args.runs} runs"
+        h3 = f"[{variant}] formation error at the end of each phase: median [min, max] over {args.runs} runs"
         print(h3); lines.append(h3)
         for p, nm in enumerate(names):
             k = (p + 1) * args.steps - 1
             parts = []
-            for key in ("global", "A", "B"):
-                v = np.array([e[key][k] for e in all_err])
+            for key in ("ensemble", "A", "B"):
+                v = np.array([e["global" if key == "ensemble" else key][k] for e in all_err])
                 parts.append(f"{key}={np.median(v):.2e} [{v.min():.1e},{v.max():.1e}]")
             s = f"  {nm:<18}" + "  ".join(parts)
             print(s); lines.append(s)

@@ -170,6 +170,8 @@ if __name__ == "__main__":
     parser.add_argument('--only', choices=['wang2025'], default=None,
                         help='Run only this baseline on the saved configurations and add it to the existing .npy '
                              'files (other methods keep their saved results and timings)')
+    parser.add_argument('--start', type=int, default=0, help='First run index (default 0)')
+    parser.add_argument('--stop', type=int, default=None, help='Stop before this run index (default: total_runs)')
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -203,7 +205,7 @@ if __name__ == "__main__":
             })
     print("Warm-up run completed. Starting timed runs...")
 
-    for i in range(total_runs):
+    for i in range(args.start, min(args.stop or total_runs, total_runs)):
         save_path = os.path.join(out_dir, f"{cfg['experiment']['name']}_{i:03d}.npy")
         if args.only == 'wang2025':
             case_data = np.load(save_path, allow_pickle=True).item()

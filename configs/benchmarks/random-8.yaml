@@ -29,7 +29,7 @@ baselines:
   xiao2022_max_runs: 10   # MISDP is slow (minutes per run): time it on the first 10 runs only    
   li2026: true
   wang2025: true           # ADMM Alg. 2 and Alg. 3 (settings: src/sota/wang2025.py BENCHMARK_DEFAULTS)
-  wang2025_max_runs: 20     # Alg. 2 is slow here; time it on the first 20 configurations
+  wang2025_max_runs: 50     # runtime table uses the first 50 runs
 
 evaluation:
   # Where the .npy files are located

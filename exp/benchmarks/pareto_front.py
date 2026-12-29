@@ -9,9 +9,13 @@ Methods (all configured in configs/benchmarks/pareto.yaml):
   Yang 2019, Li 2026: one point each
 
 Usage (repo root):
-  python exp/benchmarks/pareto_front.py bench --config configs/benchmarks/pareto.yaml [--cases random-5,random-8]
+  python exp/benchmarks/pareto_front.py bench --config configs/benchmarks/pareto.yaml [--cases random-8] [--seeds 0-49]
+                                              [--jobs 8] [--force]
   python exp/benchmarks/pareto_front.py plot  --config configs/benchmarks/pareto.yaml
-One CSV per (case, seed) is written to <output_dir>/pareto_<case>_s<seed>.csv (overwritten on each bench run).
+One CSV per (case, seed) is written to <output_dir>/pareto_<case>_s<seed>.csv. Seeds whose CSV exists are skipped
+unless --force; a CSV is written as .part and renamed only when the seed completes.
+Long-run protection (config `limits`): every MOSEK solve has a time limit, every Wang run has wang.max_time, and with
+--jobs each (case, seed) runs in its own process that is killed after limits.seed_timeout seconds.
 """
 import os, sys, time, argparse, csv
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -43,6 +47,26 @@ def metrics(Om, P, tol=1e-5):
                 valid=bool(resid <= 1e-6 and evn[0] >= -1e-8 and lam > 0))
 
 
+def parse_seeds(spec):
+    """'0-49' / '3,5,7-9' / list / int -> sorted list of ints."""
+    if isinstance(spec, int):
+        return [spec]
+    if isinstance(spec, (list, tuple)):
+        return sorted({int(x) for x in spec})
+    out = set()
+    for part in str(spec).split(","):
+        part = part.strip()
+        if "-" in part:
+            lo, hi = part.split("-"); out.update(range(int(lo), int(hi) + 1))
+        elif part:
+            out.add(int(part))
+    return sorted(out)
+
+
+def case_seeds(case):
+    return parse_seeds(case["seeds"]) if "seeds" in case else list(range(int(case["n_seeds"])))
+
+
 # ----------------------------------------------------------------------------------------------- bench
 def run_case(case, seed, cfg, out_dir, only=None):
     import cvxpy as cp
@@ -57,13 +81,18 @@ def run_case(case, seed, cfg, out_dir, only=None):
     P = geometry.random_config(N, playground_size=float(case["radius"]))
     D = P.shape[0]
     path = os.path.join(out_dir, f"pareto_{name}_s{seed}.csv")
+    lim = cfg.get("limits", {})
+    mosek_params = {"MSK_DPAR_OPTIMIZER_MAX_TIME": float(lim.get("solve_time", 900))}
+    if lim.get("mosek_threads"):
+        mosek_params["MSK_IPAR_NUM_THREADS"] = int(lim["mosek_threads"])
+    sdp_kwargs = dict(solver="MOSEK", mosek_params=mosek_params)
     done = set()   # (method, param) rows already in the CSV; only used in fill-in mode (only = "wang" / "ours_gs")
     if only and os.path.exists(path):
         done = {(r["method"], float(r["param"])) for r in csv.DictReader(open(path)) if r["method"].startswith(only)}
         fh = open(path, "a", newline="")
         wr = csv.DictWriter(fh, FIELDS)
     else:
-        fh = open(path, "w", newline="")
+        fh = open(path + ".part", "w", newline="")          # renamed to path once the seed completes
         wr = csv.DictWriter(fh, FIELDS); wr.writeheader()
 
     def emit(method, pname, pval, Om, t, solver, status="ok"):
@@ -85,10 +114,15 @@ def run_case(case, seed, cfg, out_dir, only=None):
     # thresholds (alpha_c, alpha_bar, alpha_sat) -- also caps the alpha sweep
     th = None
     if not only and (ours.get("alpha_sweep", {}).get("cap_at_alpha_sat", True) or ours.get("thresholds", True)):
-        t0 = time.perf_counter(); th = compute_thresholds(P); tt = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        try:
+            th, st = compute_thresholds(P, mosek_params=mosek_params), "ok"
+        except Exception as e:                           # e.g. time limit: alpha sweep is then not capped
+            th, st = None, f"error: {str(e)[:80]}"
+        tt = time.perf_counter() - t0
         for k in ("alpha_c", "alpha_bar", "alpha_sat"):
-            wr.writerow(dict(config=name, N=N, D=D, seed=seed, method="threshold", param_name=k, param=th[k],
-                             runtime=round(tt, 4), solver="MOSEK", status="ok"))
+            wr.writerow(dict(config=name, N=N, D=D, seed=seed, method="threshold", param_name=k,
+                             param=th[k] if th else None, runtime=round(tt, 4), solver="MOSEK", status=st))
         fh.flush()
 
     # analytical baselines
@@ -104,7 +138,7 @@ def run_case(case, seed, cfg, out_dir, only=None):
 
     # Xiao 2022 MISDP (small N only)
     xc = cfg.get("xiao", {})
-    if xc.get("enabled") and N <= int(xc.get("max_nodes", 8)):
+    if xc.get("enabled") and N <= int(xc.get("max_nodes", 8)) and seed < int(xc.get("max_seed", 10 ** 9)):
         for b in xc["betas"]:
             t0 = time.perf_counter()
             try:
@@ -151,9 +185,13 @@ def run_case(case, seed, cfg, out_dir, only=None):
                     Om = beta * (np.eye(N) - U @ U.T)
                     emit(tag, "gamma", g, Om, time.perf_counter() - t0, "closed form", "beta*QQ^T")
                     continue
-                Om, prob, _ = stress._solve_stress_sdp(P, dict(alpha=float(a), beta=beta, gamma=float(g)),
-                                                       solve_kwargs=dict(solver="MOSEK"))
-                emit(tag, "gamma", g, Om, time.perf_counter() - t0, "MOSEK", prob.status)
+                try:
+                    Om, prob, _ = stress._solve_stress_sdp(P, dict(alpha=float(a), beta=beta, gamma=float(g)),
+                                                           solve_kwargs=sdp_kwargs)
+                    st = prob.status
+                except Exception as e:
+                    Om, st = None, f"error: {str(e)[:80]}"
+                emit(tag, "gamma", g, Om, time.perf_counter() - t0, "MOSEK", st)
 
     # ours: alpha sweep at fixed gamma
     asw = ours.get("alpha_sweep")
@@ -163,25 +201,75 @@ def run_case(case, seed, cfg, out_dir, only=None):
             alphas = sorted(set([x for x in alphas if x < th["alpha_sat"]] + [round(1.01 * th["alpha_sat"], 4)]))
         for al in alphas:
             t0 = time.perf_counter()
-            Om, prob, _ = stress._solve_stress_sdp(P, dict(alpha=al, beta=beta, gamma=float(asw.get("gamma", 0.1))),
-                                                   solve_kwargs=dict(solver="MOSEK"))
-            emit("ours_as", "alpha", al, Om, time.perf_counter() - t0, "MOSEK", prob.status)
+            try:
+                Om, prob, _ = stress._solve_stress_sdp(P, dict(alpha=al, beta=beta,
+                                                               gamma=float(asw.get("gamma", 0.1))),
+                                                       solve_kwargs=sdp_kwargs)
+                st = prob.status
+            except Exception as e:
+                Om, st = None, f"error: {str(e)[:80]}"
+            emit("ours_as", "alpha", al, Om, time.perf_counter() - t0, "MOSEK", st)
     fh.close()
+    if not only:
+        os.replace(path + ".part", path)
 
 
 def main_bench(a, cfg):
     out_dir = cfg["experiment"]["output_dir"]
     os.makedirs(out_dir, exist_ok=True)
     only = set(a.cases.split(",")) if a.cases else None
-    from src import stress
-    stress.optimize_stress(np.random.rand(2, 10), dict(alpha=1.0, beta=1, gamma=0.1))   # warm-up
+    tasks = []
     for case in cfg["cases"]:
         if only and case["name"] not in only:
             continue
-        for seed in case["seeds"]:
-            t0 = time.perf_counter()
-            run_case(case, int(seed), cfg, out_dir, only=a.only)
-            print(f"=== {case['name']} seed {seed} done in {time.perf_counter() - t0:.0f}s", flush=True)
+        for seed in (parse_seeds(a.seeds) if a.seeds else case_seeds(case)):
+            done = os.path.exists(os.path.join(out_dir, f"pareto_{case['name']}_s{seed}.csv"))
+            if done and not a.force and not a.only:
+                continue
+            tasks.append((case, int(seed)))
+    print(f"{len(tasks)} (case, seed) tasks to run", flush=True)
+    if a.jobs > 1:
+        return run_parallel(a, cfg, tasks, out_dir)
+    from src import stress
+    stress.optimize_stress(np.random.rand(2, 10), dict(alpha=1.0, beta=1, gamma=0.1))   # warm-up
+    for case, seed in tasks:
+        t0 = time.perf_counter()
+        run_case(case, seed, cfg, out_dir, only=a.only)
+        print(f"=== {case['name']} seed {seed} done in {time.perf_counter() - t0:.0f}s", flush=True)
+
+
+def run_parallel(a, cfg, tasks, out_dir):
+    """One subprocess per (case, seed), at most a.jobs at a time, each killed after limits.seed_timeout seconds.
+    Runtimes are not reported in the trade-off figure, so running seeds concurrently does not bias it."""
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    lim = cfg.get("limits", {})
+    timeout = float(lim.get("seed_timeout", 4 * 3600))
+    nthr = str(int(lim.get("blas_threads", 2)))
+    env = {**os.environ, "OMP_NUM_THREADS": nthr, "OPENBLAS_NUM_THREADS": nthr, "MKL_NUM_THREADS": nthr}
+    log_dir = os.path.join(out_dir, "logs"); os.makedirs(log_dir, exist_ok=True)
+    tasks = sorted(tasks, key=lambda t: -int(t[0]["num_nodes"]))          # longest cases first
+    status = {}
+
+    def one(task):
+        case, seed = task
+        name = case["name"]
+        cmd = [sys.executable, os.path.abspath(__file__), "bench", "--config", a.config, "--cases", name,
+               "--seeds", str(seed), "--force"] + (["--only", a.only] if a.only else [])
+        t0 = time.perf_counter()
+        with open(os.path.join(log_dir, f"{name}_s{seed}.log"), "w") as log:
+            try:
+                rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, timeout=timeout).returncode
+                st = "ok" if rc == 0 else f"exit {rc}"
+            except subprocess.TimeoutExpired:
+                st = f"KILLED after {timeout:.0f}s"
+        status[task[0]["name"], seed] = st
+        print(f"=== {name} seed {seed}: {st} in {time.perf_counter() - t0:.0f}s", flush=True)
+
+    with ThreadPoolExecutor(max_workers=a.jobs) as ex:
+        list(ex.map(one, tasks))
+    bad = {k: v for k, v in status.items() if v != "ok"}
+    print(f"finished {len(status)} tasks, {len(bad)} not ok" + (f": {bad}" if bad else ""), flush=True)
 
 
 # ----------------------------------------------------------------------------------------------- plot
@@ -212,15 +300,36 @@ def load_results(out_dir):
     return pd.concat(pd.read_csv(f) for f in files)
 
 
-def aggregate(df):
+def q25(x):
+    return x.quantile(0.25)
+
+
+def q75(x):
+    return x.quantile(0.75)
+
+
+def aggregate(df, alpha_grid=()):
+    """Median and interquartile range over seeds per (method, swept value). The last alpha-sweep point of each seed
+    (1.01 alpha_sat, a different value per seed) is pooled as 'sat'. Values reached by fewer than half of the seeds
+    of that method are dropped, so every plotted median is over at least half of the seeds."""
     d = df[(df.method != "threshold") & df.edges.notna()].copy()
     d["edges"] = d.edges.astype(float); d["lam_ratio"] = d.lam_ratio.astype(float)
     d["valid"] = d.valid.astype(str) == "True"; d["param"] = d.param.astype(str)
-    return (d.groupby(["config", "N", "method", "param"])
-              .agg(e_med=("edges", "median"), e_lo=("edges", "min"), e_hi=("edges", "max"),
-                   l_med=("lam_ratio", "median"), l_lo=("lam_ratio", "min"), l_hi=("lam_ratio", "max"),
-                   t_med=("runtime", "median"), valid=("valid", "all"), seeds=("seed", "nunique"))
-              .reset_index())
+    grid = {f"{float(x):g}" for x in alpha_grid}
+    def off_grid(v):
+        try:
+            return f"{float(v):g}" not in grid
+        except ValueError:
+            return False
+    d = d.reset_index(drop=True)
+    d.loc[((d.method == "ours_as") & d.param.map(off_grid)).to_numpy(), "param"] = "sat"
+    agg = (d.groupby(["config", "N", "method", "param"])
+             .agg(e_med=("edges", "median"), e_lo=("edges", q25), e_hi=("edges", q75),
+                  l_med=("lam_ratio", "median"), l_lo=("lam_ratio", q25), l_hi=("lam_ratio", q75),
+                  t_med=("runtime", "median"), valid=("valid", "all"), seeds=("seed", "nunique"))
+             .reset_index())
+    nmax = agg.groupby(["config", "method"]).seeds.transform("max")
+    return agg[agg.seeds >= 0.5 * nmax].reset_index(drop=True)
 
 
 def plot_preset(agg, th, series, out, note_validity, xlims=None, bare=False):
@@ -282,7 +391,7 @@ def plot_preset(agg, th, series, out, note_validity, xlims=None, bare=False):
                 h.append(hh); l.append(ll)
     fig.legend(h, l, loc="lower center", ncol=min(5, len(l)), fontsize=7.5, frameon=False,
                bbox_to_anchor=(0.5, 0.0))
-    note = "markers: median over seeds per swept value; bars: min–max over seeds; x-axis ends at the complete graph"
+    note = "markers: median over seeds per swept value; bars: interquartile range over seeds; x-axis ends at the complete graph"
     if note_validity:
         note += "; hollow: not exact (normalised max|ΩP̄ᵀ| > 1e-6 or λ_min < −1e-8) in some seed"
     fig.text(0.5, -0.02, note, ha="center", va="top", fontsize=6.5, color="#666")
@@ -296,9 +405,10 @@ def main_plot(a, cfg):
     df = load_results(out_dir)
     if df is None:
         print("no CSV data in", out_dir); return
-    df = df[df.config.isin([c["name"] for c in cfg["cases"]])]
+    keep = {c["name"]: set(case_seeds(c)) for c in cfg["cases"]}
+    df = df[df.apply(lambda r: r.config in keep and int(r.seed) in keep[r.config], axis=1)]
     th = df[df.method == "threshold"]
-    agg = aggregate(df)
+    agg = aggregate(df, cfg["ours"].get("alpha_sweep", {}).get("alphas", ()))
     agg.to_csv(os.path.join(out_dir, "pareto_summary.csv"), index=False)
     xlims = {c["name"]: tuple(c["xlim"]) for c in cfg["cases"] if c.get("xlim")}
     for preset, fname, nv in (("main", "pareto_front", True), ("alpha", "pareto_alpha", False)):
@@ -313,6 +423,9 @@ if __name__ == "__main__":
     ap.add_argument("--cases", type=str, default="", help="bench: comma-separated case names (default: all)")
     ap.add_argument("--only", choices=["wang", "ours_gs"], default=None,
                     help="bench: append only the Wang kappas / gamma-sweep points missing from the existing CSVs")
+    ap.add_argument("--seeds", type=str, default="", help="bench: override the config seeds, e.g. 3-49")
+    ap.add_argument("--jobs", type=int, default=1, help="bench: run (case, seed) tasks in parallel subprocesses")
+    ap.add_argument("--force", action="store_true", help="bench: rerun seeds whose CSV already exists")
     a = ap.parse_args()
     cfg = yaml.safe_load(open(a.config))
     if a.cmd == "bench":

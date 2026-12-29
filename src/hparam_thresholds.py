@@ -101,12 +101,13 @@ def alpha_sat(nominal_config, geo=None, solver=cp.MOSEK, support_tol=1e-10, retu
                                 n_zero_edges=int((~on).sum()), time=time.perf_counter() - t0)
 
 
-def compute_thresholds(nominal_config, solver=cp.MOSEK, verbose=False):
-    """alpha_c (exact), alpha_bar (bound), alpha_sat (exact) and the 1/2 lower bound."""
+def compute_thresholds(nominal_config, solver=cp.MOSEK, verbose=False, **solve_kwargs):
+    """alpha_c (exact), alpha_bar (bound), alpha_sat (exact) and the 1/2 lower bound.
+    solve_kwargs are passed to both solves (e.g. mosek_params with a time limit)."""
     g = _geometry(nominal_config)
     ab = alpha_bar(nominal_config, g)
-    ac, ic = alpha_c(nominal_config, g, solver=solver, return_info=True)
-    asat, isat = alpha_sat(nominal_config, g, solver=solver, return_info=True)
+    ac, ic = alpha_c(nominal_config, g, solver=solver, return_info=True, **solve_kwargs)
+    asat, isat = alpha_sat(nominal_config, g, solver=solver, return_info=True, **solve_kwargs)
     out = dict(alpha_lower=0.5, alpha_c=ac, alpha_bar=ab, alpha_sat=asat, tau=ic['tau'],
                status_c=ic['status'], status_sat=isat['status'],
                time_c=ic['time'], time_sat=isat['time'])
